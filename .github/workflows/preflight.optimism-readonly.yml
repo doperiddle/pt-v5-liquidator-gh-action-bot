@@ -1,0 +1,83 @@
+name: Optimism Read-only Preflight
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    name: Verify Optimism RPC and contract code
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check RPC and Optimism contracts
+        env:
+          OPTIMISM_RPC_URL: ${{ secrets.OPTIMISM_MAINNET_JSON_RPC_URL }}
+        run: |
+          node --input-type=module <<'NODE'
+          const rpcUrl = process.env.OPTIMISM_RPC_URL;
+
+          if (!rpcUrl) {
+            console.error("FAIL: OPTIMISM_MAINNET_JSON_RPC_URL is missing.");
+            process.exit(1);
+          }
+
+          let id = 0;
+
+          async function rpc(method, params) {
+            const response = await fetch(rpcUrl, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({
+                jsonrpc: "2.0",
+                id: ++id,
+                method,
+                params
+              }),
+              signal: AbortSignal.timeout(15000)
+            });
+
+            if (!response.ok) {
+              throw new Error(`RPC HTTP status ${response.status}`);
+            }
+
+            const result = await response.json();
+
+            if (result.error) {
+              throw new Error(`RPC error on ${method}`);
+            }
+
+            return result.result;
+          }
+
+          try {
+            const chainId = await rpc("eth_chainId", []);
+            console.log(`Chain ID: ${chainId}`);
+
+            if (chainId !== "0xa") {
+              throw new Error("Endpoint is not Optimism mainnet.");
+            }
+
+            const contracts = [
+              ["Liquidation Pair Factory", "0x80F86691632d9863E6bCaa472e5c34574F77c7D1"],
+              ["Liquidation Router", "0x7766b5E6839a1a218Fc861b0810C504490876136"]
+            ];
+
+            for (const [name, address] of contracts) {
+              const code = await rpc("eth_getCode", [address, "latest"]);
+
+              if (!code || code === "0x") {
+                throw new Error(`${name}: no deployed bytecode found.`);
+              }
+
+              console.log(`${name}: deployed bytecode found.`);
+            }
+
+            console.log("PASS: Read-only checks completed. No transaction was signed or broadcast.");
+          } catch (error) {
+            console.error(`FAIL: ${error.message}`);
+            process.exit(1);
+          }
+          NODE
